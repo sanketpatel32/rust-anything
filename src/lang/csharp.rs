@@ -275,8 +275,18 @@ fn contains_node(outer: Node, inner: Node) -> bool {
     inner.start_byte() >= outer.start_byte() && inner.end_byte() <= outer.end_byte()
 }
 
+fn non_nullable_type(mut ty: Node) -> Node {
+    while ty.kind() == "nullable_type" {
+        let Some(inner) = named_children(ty).into_iter().next() else {
+            break;
+        };
+        ty = inner;
+    }
+    ty
+}
+
 fn type_arguments(ty: Node) -> Vec<Node> {
-    named_children(ty)
+    named_children(non_nullable_type(ty))
         .into_iter()
         .find(|child| child.kind() == "type_argument_list")
         .map(named_children)
@@ -284,6 +294,7 @@ fn type_arguments(ty: Node) -> Vec<Node> {
 }
 
 fn collection_type_argument<'t>(ty: Node<'t>, index: usize, source: &str) -> Option<Node<'t>> {
+    let ty = non_nullable_type(ty);
     let args = type_arguments(ty);
     let name = text(ty, source);
     if name.starts_with("Dictionary<") {
@@ -326,6 +337,7 @@ fn initializer_target_type<'t>(
     } else {
         named_children(initializer)
             .iter()
+            .filter(|candidate| candidate.kind() != "comment")
             .position(|candidate| *candidate == child)
     }?;
 
@@ -362,7 +374,7 @@ fn target_typed_creation_type_node<'t>(node: Node<'t>, source: &str) -> Option<N
 }
 
 fn target_typed_creation_type<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
-    target_typed_creation_type_node(node, source).map(|ty| text(ty, source))
+    target_typed_creation_type_node(node, source).map(|ty| text(non_nullable_type(ty), source))
 }
 
 pub fn scan(source: &str) -> FileFacts {
@@ -1317,6 +1329,24 @@ mod tests {
         assert_eq!(
             facts.risks.get(&Risk::UnorderedIteration),
             Some(&vec![4, 5, 5, 6, 7, 7, 8, 8, 9]),
+            "{:?}",
+            facts.risks
+        );
+    }
+
+    #[test]
+    fn target_typed_type_handles_nullable_types_and_initializer_comments() {
+        let src = "using System.Collections.Generic;\n\
+                   class C {\n\
+                   void F() {\n\
+                   Dictionary<string, HashSet<int>>? nullable = new() { [\"x\"] = new() };\n\
+                   Dictionary<string, HashSet<int>> commented = new() { { \"x\", /* value */ new() } };\n\
+                   }\n\
+                   }";
+        let facts = scan(src);
+        assert_eq!(
+            facts.risks.get(&Risk::UnorderedIteration),
+            Some(&vec![4, 4, 5, 5]),
             "{:?}",
             facts.risks
         );
